@@ -4,8 +4,8 @@ AnyLog enables real-time visibility and management of distributed edge data, app
 transforms edge environments into scalable data tiers optimized for IoT, allowing organizations to extract insights
 across industries like manufacturing, utilities, oil & gas, smart cities, retail, robotics, and more.
 
-* [Documentation](https://github.com/AnyLog-co/documentation/)
-* [Support services](support/README.md) — Grafana, PostgreSQL, MongoDB, Remote-GUI
+* [Documentation](https://docs.anylog.network/)
+* [Support services](support/README.md) — Grafana, PostgresSQL, MongoDB, Remote-GUI
 
 
 ## Repository Layout
