@@ -34,6 +34,8 @@ services:
     stdin_open: true
     tty: true
     network_mode: host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       ${CONTAINER_NAME}-init:
         condition: service_completed_successfully

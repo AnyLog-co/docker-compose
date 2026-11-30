@@ -219,8 +219,9 @@ cmd_up() {
   cmd_dry_run
 
   # -e flag is only valid for `docker run`; docker compose reads LICENSE_KEY from the env file
-  local license_flag=""
-  [[ -n "${LICENSE_KEY}" ]] && license_flag="-e LICENSE_KEY=${LICENSE_KEY}"
+  # array keeps the key in one argument (it contains spaces and quotes)
+  local license_flag=()
+  [[ -n "${LICENSE_KEY}" ]] && license_flag=(-e "LICENSE_KEY=${LICENSE_KEY}")
 
   if [[ "$IS_MANUAL" == "true" ]]; then
     echo "Deploying ${ANYLOG_TYPE} [manual / docker run]"
@@ -231,7 +232,7 @@ cmd_up() {
       --name "${TARGET_NAME}" \
       --network host \
       --env-file "${single_file}" \
-      ${license_flag} \
+      "${license_flag[@]}" \
       -v "${TARGET_NAME}-anylog:/app/AnyLog-Network/anylog" \
       -v "${TARGET_NAME}-blockchain:/app/AnyLog-Network/blockchain" \
       -v "${TARGET_NAME}-data:/app/AnyLog-Network/data" \
@@ -322,68 +323,55 @@ cmd_exec_root() {
 # ──────────────────────────────────────────────
 # License Key logic
 # ──────────────────────────────────────────────
+# Precedence:
+#   1. --license-key (e.g. `make up LICENSE_KEY=...`) — used for this run only, node_configs.env is not changed
+#   2. LICENSE_KEY already set in the environment
+#   3. LICENSE_KEY in docker-makefiles/<type>/node_configs.env
+#   4. Interactive prompt (only when PROMPT_LICENSE=true and a terminal is available) — saved to node_configs.env
 cmd_license_check() {
   local single_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
-  local license_arg=()
-  local license_from_file=false
+  local license_prompted=false
 
   case "${PROMPT_LICENSE}" in
     true|True|TRUE|1|yes|Yes|YES) PROMPT_LICENSE="true" ;;
     *) PROMPT_LICENSE="false" ;;
   esac
 
-  # ── Resolve key from file ─────────────────────────────────────────
+  # ── Fall back to node_configs.env when no key was passed in ───────
   if [[ -z "${LICENSE_KEY}" && -f "${single_file}" ]]; then
-    LICENSE_KEY=$(_get_config_value "$single_file" "LICENSE_KEY")
-    [[ -n "${LICENSE_KEY}" ]] && license_from_file=true
+    # Read raw: _get_config_value strips ALL double quotes, which breaks the JSON inside the key
+    LICENSE_KEY=$(grep -m1 '^LICENSE_KEY=' "$single_file" | cut -d= -f2- | tr -d '\r')
   fi
 
   LICENSE_KEY="${LICENSE_KEY#\"}" ; LICENSE_KEY="${LICENSE_KEY%\"}"
   LICENSE_KEY="${LICENSE_KEY#\'}" ; LICENSE_KEY="${LICENSE_KEY%\'}"
 
-  # ── If key came from file, skip the entire acceptance process ─────
-  if [[ "${license_from_file}" == "true" && "${LICENSE_KEY_PROVIDED}" != "true" ]]; then
-    export LICENSE_KEY
-    return 0
-  fi
-
-  # ── No key yet — prompt if possible ──────────────────────────────
+  # ── Still missing — prompt if allowed, otherwise stop ─────────────
   if [[ -z "${LICENSE_KEY}" ]]; then
-    if [[ -t 0 || -r /dev/tty ]]; then
+    if [[ "${PROMPT_LICENSE}" == "true" ]] && [[ -t 0 || -r /dev/tty ]]; then
       echo "A license key is required to deploy AnyLog."
       read -r -p "License Key: " LICENSE_KEY </dev/tty
-    else
-      die "Missing license key, cannot deploy AnyLog. Pass --license-key or set LICENSE_KEY."
+      license_prompted=true
     fi
   fi
 
-  [[ -n "${LICENSE_KEY}" ]] || die "Missing license key, cannot deploy AnyLog."
+  [[ -n "${LICENSE_KEY}" ]] || die "Missing license key, cannot deploy AnyLog. Set LICENSE_KEY in ${single_file} or pass LICENSE_KEY=<key> to make (--license-key <key> for deploy.sh)."
 
-  # ── Run acceptance flow ───────────────────────────────────────────
   export LICENSE_KEY
-  license_arg=("${LICENSE_KEY}")
 
-  if ! FORCE_LICENSE_PROMPT="${PROMPT_LICENSE}" bash ./license-generator/license_key.sh "${license_arg[@]}"; then
-    die "License validation or acceptance failed. Deployment aborted."
-  fi
-
-  if [[ -z "${LICENSE_KEY}" && -f ".license_accepted" ]]; then
-    LICENSE_KEY=$(awk -F'|' 'NF >= 5 {print $5; exit}' .license_accepted)
-    export LICENSE_KEY
-  fi
-
-  [[ -n "${LICENSE_KEY}" ]] || die "License key was accepted but could not be read back."
-
-  # ── Write key back to node_configs.env ───────────────────────────
-  if [[ -f "${single_file}" ]]; then
+  # ── Save a prompted key to node_configs.env so it isn't asked for again ──
+  if [[ "${license_prompted}" == "true" && -f "${single_file}" ]]; then
     if grep -q '^LICENSE_KEY=' "${single_file}"; then
+      # escape sed replacement metacharacters (&, |, \) in the key
+      local escaped_key
+      escaped_key=$(printf '%s' "${LICENSE_KEY}" | sed -e 's/[\\&|]/\\&/g')
       if sed --version >/dev/null 2>&1; then
-        sed -i "s|^LICENSE_KEY=.*|LICENSE_KEY=\"${LICENSE_KEY}\"|" "${single_file}"
+        sed -i "s|^LICENSE_KEY=.*|LICENSE_KEY=${escaped_key}|" "${single_file}"
       else
-        sed -i '' "s|^LICENSE_KEY=.*|LICENSE_KEY=\"${LICENSE_KEY}\"|" "${single_file}"
+        sed -i '' "s|^LICENSE_KEY=.*|LICENSE_KEY=${escaped_key}|" "${single_file}"
       fi
     else
-      echo "LICENSE_KEY=\"${LICENSE_KEY}\"" >> "${single_file}"
+      printf 'LICENSE_KEY=%s\n' "${LICENSE_KEY}" >> "${single_file}"
     fi
   fi
 }
@@ -480,8 +468,8 @@ Options:
   --image     <image>   Image repo             (default: anylogco/anylog-network)
   --node-name <name>    Override container name
   --test-conn <ip:port> REST endpoint for test commands
-  --license-key <key>   License key to inject into container env
-  --prompt-license      Prompt for license key if no saved license is found
+  --license-key <key>   License key for this run (overrides LICENSE_KEY in node_configs.env)
+  --prompt-license      Prompt for a license key if none is passed or set in node_configs.env
   --manual              Use docker run instead of docker compose
   --no-manual           Use docker compose (default)
 

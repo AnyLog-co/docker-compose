@@ -6,7 +6,7 @@ $(info LOADING MAKEFILE)
 # ──────────────────────────────────────────────
 export IS_MANUAL    ?= false
 export ANYLOG_TYPE  ?= anylog-generic
-export TAG          ?= 2.1.2610
+export TAG          ?= 2.1.2611-73c47c
 export IMAGE        ?= anylogco/anylog-network
 export TEST_CONN    ?=
 export LICENSE_KEY  ?=
@@ -131,8 +131,8 @@ help: ## show this help message
 	@echo "  TAG             Image tag                    (default: pre-develop)"
 	@echo "  IMAGE           Image repository             (default: anylogco/anylog-network)"
 	@echo "  TEST_CONN       ip:port for test commands    (default: auto-resolved)"
-	@echo "  LICENSE_KEY     License key for deployment   (prompts if missing)"
-	@echo "  PROMPT_LICENSE  Prompt if no saved license   (default: true)"
+	@echo "  LICENSE_KEY     License key for this run     (default: LICENSE_KEY in node_configs.env)"
+	@echo "  PROMPT_LICENSE  Prompt if no key is found    (default: true)"
 	@echo ""
 	@echo "Without make:"
 	@echo "  bash deploy.sh help"
