@@ -2,17 +2,17 @@
 # deploy.sh — AnyLog node lifecycle manager
 # Usage: bash deploy.sh <command> [OPTIONS]
 # Run:   bash deploy.sh help
-set -euo pipefail
 
 # ──────────────────────────────────────────────
 # Defaults  (override via environment or flags)
 # ──────────────────────────────────────────────
 IS_MANUAL="${IS_MANUAL:-false}"
 ANYLOG_TYPE="${ANYLOG_TYPE:-anylog-generic}"
-TAG="${TAG:-1.5.2606}"
+TAG="${TAG:-1.4.2604}"
 IMAGE="${IMAGE:-anylogco/anylog-network}"
 TEST_CONN="${TEST_CONN:-}"
 NODE_NAME="${NODE_NAME:-}"
+CONTAINER_NAME="${CONTAINER_NAME:-}"
 LICENSE_KEY="${LICENSE_KEY:-}"
 LICENSE_KEY_PROVIDED=false
 PROMPT_LICENSE="${PROMPT_LICENSE:-true}"
@@ -22,10 +22,11 @@ PROMPT_LICENSE="${PROMPT_LICENSE:-true}"
 # ──────────────────────────────────────────────
 die() { echo "ERROR: $1" >&2; exit "${2:-1}"; }
 
-# Resolve short-form aliases  (operator → anylog-operator)
+# Resolve short-form aliases  (operator / operator1 → anylog-operator1)
 _resolve_type() {
   case "$ANYLOG_TYPE" in
-    generic|master|operator|query|publisher|standalone-operator|standalone-publisher)
+    operator) ANYLOG_TYPE="anylog-operator1" ;;
+    generic|master|operator1|operator2|query|publisher|standalone-operator|standalone-publisher)
       ANYLOG_TYPE="anylog-${ANYLOG_TYPE}" ;;
   esac
 }
@@ -60,28 +61,36 @@ _detect_platform() {
   export ANYLOG_GID=$(id -g)
 }
 
-# Load IMAGE and NODE_NAME from config files
+# Load IMAGE, NODE_NAME, and CONTAINER_NAME from config files
 _load_configs() {
-  local env_file="docker-makefiles/${ANYLOG_TYPE}/.env"
-  local single_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
+  local formatted_file="docker-makefiles/${ANYLOG_TYPE}/formatted_node_configs.env"
+  local source_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
+  local cfg_file
 
-  if [[ -f "$env_file" ]]; then
-    IMAGE=$(grep -m1 '^IMAGE='     "$env_file"    | cut -d= -f2- | tr -d '"\r')
-    NODE_NAME=$(grep -m1 '^NODE_NAME=' "$env_file" | cut -d= -f2- | tr -d '"\r')
-  elif [[ -f "$single_file" ]]; then
-    IMAGE=$(grep -m1 '^IMAGE='     "$single_file" | cut -d= -f2- | tr -d '"\r')
-    NODE_NAME=$(grep -m1 '^NODE_NAME=' "$single_file" | cut -d= -f2- | tr -d '"\r')
+  # Prefer formatted (post-run, has resolved CONTAINER_NAME); fall back to source on first run
+  if [[ -f "$formatted_file" ]]; then
+    cfg_file="$formatted_file"
+  elif [[ -f "$source_file" ]]; then
+    cfg_file="$source_file"
   else
     die "Missing configuration file(s) for '${ANYLOG_TYPE}'"
   fi
+
+  IMAGE=$(grep -m1 '^IMAGE=' "$cfg_file" | cut -d= -f2- | tr -d '"\r')
+  NODE_NAME=$(grep -m1 '^NODE_NAME=' "$cfg_file" | cut -d= -f2- | tr -d '"\r')
+  CONTAINER_NAME=$(grep -m1 '^CONTAINER_NAME=' "$cfg_file" | cut -d= -f2- | tr -d '"\r')
+
+  # TARGET_NAME is what Docker actually uses — NODE_NAME wins if set, else CONTAINER_NAME
+  TARGET_NAME="${NODE_NAME:-${CONTAINER_NAME}}"
 }
 
 # Resolve TEST_CONN if not set
 _resolve_test_conn() {
   if [[ -z "$TEST_CONN" ]]; then
-    local single_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
+    local cfg_file="docker-makefiles/${ANYLOG_TYPE}/formatted_node_configs.env"
+    [[ -f "$cfg_file" ]] || cfg_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
     local rest_port
-    rest_port=$(grep -m1 '^ANYLOG_REST_PORT=' "$single_file" 2>/dev/null | cut -d= -f2- | tr -d '"\r' || echo "32549")
+    rest_port=$(grep -m1 '^ANYLOG_REST_PORT=' "$cfg_file" 2>/dev/null | cut -d= -f2- | tr -d '"\r' || echo "32549")
     TEST_CONN="127.0.0.1:${rest_port}"
   fi
 }
@@ -100,9 +109,10 @@ _get_config_value() {
 }
 
 _resolve_scripts_volume() {
-  local single_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
+  local cfg_file="docker-makefiles/${ANYLOG_TYPE}/formatted_node_configs.env"
+  [[ -f "$cfg_file" ]] || cfg_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
   local deployments_repo
-  deployments_repo=$(_get_config_value "$single_file" "DEPLOYMENTS_REPO")
+  deployments_repo=$(_get_config_value "$cfg_file" "DEPLOYMENTS_REPO")
 
   SCRIPT_VOLUME_ARGS=()
   SCRIPT_VOLUME_DRY_RUN=""
@@ -146,9 +156,25 @@ DOCKER_COMPOSE_FILE="docker-makefiles/docker-compose-files/${ANYLOG_TYPE}-docker
 # ──────────────────────────────────────────────
 
 cmd_login() {
-  echo "Logging into Docker Hub..."
-  ${CONTAINER_CMD} login docker.io -u anyloguser --password-stdin
+  echo "Note: this will replace any existing ${CONTAINER_CMD} credentials for docker.io with AnyLog's login."
+  echo "If you need to restore your previous credentials afterward, run '${CONTAINER_CMD} login docker.io' again with your own username and password/token."
+  read -r -p "To continue type 'confirm': " user_confirm
+
+  if [[ "${user_confirm}" == "confirm" ]]; then
+      DOCKER_USER="anyloguser"
+    if [[ "${DOCKER_LOGIN}" == *:* ]]; then
+      DOCKER_USER="${DOCKER_LOGIN%%:*}"
+      DOCKER_LOGIN="${DOCKER_LOGIN#*:}"
+    fi
+    echo ${CONTAINER_CMD} login docker.io -u "${DOCKER_USER}" -p "${DOCKER_LOGIN}"
+    ${CONTAINER_CMD} login docker.io -u "${DOCKER_USER}" -p "${DOCKER_LOGIN}"
+    echo "Docker Hub credentials for docker.io have been updated to AnyLog's account."
+
+  else
+    echo "Login cancelled — no credentials were changed."
+  fi
 }
+
 
 cmd_pull() {
   _check_configs
@@ -161,22 +187,21 @@ cmd_dry_run() {
   _check_configs
   _load_configs
   if [[ "$IS_MANUAL" == "false" ]]; then
-    echo "Dry Run ${ANYLOG_TYPE} - ${NODE_NAME}"
-#    bash docker-makefiles/prep_configs.sh "${ANYLOG_TYPE}"
+    echo "Dry Run ${ANYLOG_TYPE} - ${TARGET_NAME}"
     bash docker-makefiles/build_docker_compose.sh "${ANYLOG_TYPE}" "${TAG}"
- elif [[ "${IS_MANUAL}" == "true" ]]; then
+  elif [[ "${IS_MANUAL}" == "true" ]]; then
     local single_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
     _resolve_scripts_volume
 
     echo "Manual mode — docker run command:"
     echo ""
     echo "  ${CONTAINER_CMD} run -it -d --detach-keys=ctrl-d \\"
-    echo "    --name ${NODE_NAME} \\"
+    echo "    --name ${TARGET_NAME} \\"
     echo "    --network host \\"
     echo "    --env-file ${single_file} \\"
-    echo "    -v ${NODE_NAME}-anylog:/app/AnyLog-Network/anylog \\"
-    echo "    -v ${NODE_NAME}-blockchain:/app/AnyLog-Network/blockchain \\"
-    echo "    -v ${NODE_NAME}-data:/app/AnyLog-Network/data \\"
+    echo "    -v ${TARGET_NAME}-anylog:/app/AnyLog-Network/anylog \\"
+    echo "    -v ${TARGET_NAME}-blockchain:/app/AnyLog-Network/blockchain \\"
+    echo "    -v ${TARGET_NAME}-data:/app/AnyLog-Network/data \\"
     [[ -n "${SCRIPT_VOLUME_DRY_RUN}" ]] && echo "    ${SCRIPT_VOLUME_DRY_RUN} \\"
     echo "    --restart always \\"
     echo "    ${IMAGE}:${TAG}"
@@ -194,8 +219,9 @@ cmd_up() {
   cmd_dry_run
 
   # -e flag is only valid for `docker run`; docker compose reads LICENSE_KEY from the env file
-  local license_flag=""
-  [[ -n "${LICENSE_KEY}" ]] && license_flag="-e LICENSE_KEY=${LICENSE_KEY}"
+  # array keeps the key in one argument (it contains spaces and quotes)
+  local license_flag=()
+  [[ -n "${LICENSE_KEY}" ]] && license_flag=(-e "LICENSE_KEY=${LICENSE_KEY}")
 
   if [[ "$IS_MANUAL" == "true" ]]; then
     echo "Deploying ${ANYLOG_TYPE} [manual / docker run]"
@@ -203,19 +229,19 @@ cmd_up() {
     _resolve_scripts_volume
 
     ${CONTAINER_CMD} run -it -d --detach-keys=ctrl-d \
-      --name "${NODE_NAME}" \
+      --name "${TARGET_NAME}" \
       --network host \
       --env-file "${single_file}" \
-      ${license_flag} \
-      -v "${NODE_NAME}-anylog:/app/AnyLog-Network/anylog" \
-      -v "${NODE_NAME}-blockchain:/app/AnyLog-Network/blockchain" \
-      -v "${NODE_NAME}-data:/app/AnyLog-Network/data" \
+      "${license_flag[@]}" \
+      -v "${TARGET_NAME}-anylog:/app/AnyLog-Network/anylog" \
+      -v "${TARGET_NAME}-blockchain:/app/AnyLog-Network/blockchain" \
+      -v "${TARGET_NAME}-data:/app/AnyLog-Network/data" \
       "${SCRIPT_VOLUME_ARGS[@]}" \
       --restart always \
       "${IMAGE}:${TAG}"
   else
-    echo "Deploying ${ANYLOG_TYPE}"
-    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}" up -d
+    echo "Deploying ${ANYLOG_TYPE} - ${TARGET_NAME}"
+    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}"  up -d
   fi
 }
 
@@ -223,12 +249,11 @@ cmd_down() {
   _check_configs
   _load_configs
   if [[ "$IS_MANUAL" == "true" ]]; then
-    echo "Stopping ${NODE_NAME} [manual]"
-    ${CONTAINER_CMD} stop "${NODE_NAME}" && ${CONTAINER_CMD} rm "${NODE_NAME}"
+    echo "Stopping ${TARGET_NAME} [manual]"
+    ${CONTAINER_CMD} stop "${TARGET_NAME}" && ${CONTAINER_CMD} rm "${TARGET_NAME}"
   else
-    cmd_dry_run
-    echo "Stopping ${ANYLOG_TYPE}"
-    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}" down
+    echo "Stopping ${ANYLOG_TYPE} - ${TARGET_NAME}"
+    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}"  down
   fi
 }
 
@@ -236,17 +261,17 @@ cmd_clean() {
   _check_configs
   _load_configs
   if [[ "$IS_MANUAL" == "true" ]]; then
-    echo "Stopping + removing volumes: ${NODE_NAME} [manual]"
-    ${CONTAINER_CMD} stop "${NODE_NAME}" && ${CONTAINER_CMD} rm "${NODE_NAME}"
+    echo "Stopping + removing volumes: ${TARGET_NAME} [manual]"
+    ${CONTAINER_CMD} stop "${TARGET_NAME}" && ${CONTAINER_CMD} rm "${TARGET_NAME}"
     ${CONTAINER_CMD} volume rm \
-      "${NODE_NAME}-anylog" \
-      "${NODE_NAME}-blockchain" \
-      "${NODE_NAME}-data" \
-      "${NODE_NAME}-local-scripts" 2>/dev/null || true
+      "${TARGET_NAME}-anylog" \
+      "${TARGET_NAME}-blockchain" \
+      "${TARGET_NAME}-data" \
+      "${TARGET_NAME}-local-scripts" 2>/dev/null || true
   else
-    cmd_dry_run
-    echo "Stopping + removing volumes: ${ANYLOG_TYPE}"
-    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}" down -v
+    echo "Stopping + removing volumes: ${ANYLOG_TYPE} - ${TARGET_NAME}"
+    echo ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}"  down -v
+    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}"  down -v
   fi
   bash docker-makefiles/clean_configs.sh "${ANYLOG_TYPE}"
 }
@@ -255,123 +280,98 @@ cmd_clean_all() {
   _check_configs
   _load_configs
   if [[ "$IS_MANUAL" == "true" ]]; then
-    echo "Stopping + removing volumes + image: ${NODE_NAME} [manual]"
-    ${CONTAINER_CMD} stop "${NODE_NAME}" && ${CONTAINER_CMD} rm "${NODE_NAME}"
+    echo "Stopping + removing volumes + image: ${TARGET_NAME} [manual]"
+    ${CONTAINER_CMD} stop "${TARGET_NAME}" && ${CONTAINER_CMD} rm "${TARGET_NAME}"
     ${CONTAINER_CMD} volume rm \
-      "${NODE_NAME}-anylog" \
-      "${NODE_NAME}-blockchain" \
-      "${NODE_NAME}-data" \
-      "${NODE_NAME}-local-scripts" 2>/dev/null || true
+      "${TARGET_NAME}-anylog" \
+      "${TARGET_NAME}-blockchain" \
+      "${TARGET_NAME}-data" \
+      "${TARGET_NAME}-local-scripts" 2>/dev/null || true
     ${CONTAINER_CMD} rmi "${IMAGE}:${TAG}" 2>/dev/null || true
   else
-    cmd_dry_run
-    echo "Stopping + removing volumes + image: ${ANYLOG_TYPE}"
-    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}" down -v --rmi all
+    echo "Stopping + removing volumes + image: ${ANYLOG_TYPE} - ${TARGET_NAME}"
+    ${DOCKER_COMPOSE_CMD} -f "${DOCKER_COMPOSE_FILE}"  down -v --rmi all
   fi
   bash docker-makefiles/clean_configs.sh "${ANYLOG_TYPE}"
 }
 
 cmd_logs() {
   _check_configs; _load_configs
-  ${CONTAINER_CMD} logs "${NODE_NAME}"
+  ${CONTAINER_CMD} logs "${TARGET_NAME}"
 }
 
 cmd_logs_f() {
   _check_configs; _load_configs
-  ${CONTAINER_CMD} logs -f "${NODE_NAME}"
+  ${CONTAINER_CMD} logs -f "${TARGET_NAME}"
 }
 
 cmd_attach() {
   _check_configs; _load_configs
-  ${CONTAINER_CMD} attach --detach-keys=ctrl-d "${NODE_NAME}"
+  ${CONTAINER_CMD} attach --detach-keys=ctrl-d "${TARGET_NAME}"
 }
 
 cmd_exec() {
   _check_configs; _load_configs
-  ${CONTAINER_CMD} exec -it "${NODE_NAME}" /bin/bash
+  ${CONTAINER_CMD} exec -it "${TARGET_NAME}" /bin/bash
 }
 
 cmd_exec_root() {
   _check_configs; _load_configs
-  ${CONTAINER_CMD} exec -u root -it "${NODE_NAME}" /bin/bash
+  ${CONTAINER_CMD} exec -u root -it "${TARGET_NAME}" /bin/bash
 }
 
 # ──────────────────────────────────────────────
 # License Key logic
 # ──────────────────────────────────────────────
+# Precedence:
+#   1. --license-key (e.g. `make up LICENSE_KEY=...`) — used for this run only, node_configs.env is not changed
+#   2. LICENSE_KEY already set in the environment
+#   3. LICENSE_KEY in docker-makefiles/<type>/node_configs.env
+#   4. Interactive prompt (only when PROMPT_LICENSE=true and a terminal is available) — saved to node_configs.env
 cmd_license_check() {
-  local env_file="docker-makefiles/${ANYLOG_TYPE}/.env"
   local single_file="docker-makefiles/${ANYLOG_TYPE}/node_configs.env"
-  local license_arg=()
-  local license_from_file=false
+  local license_prompted=false
 
   case "${PROMPT_LICENSE}" in
     true|True|TRUE|1|yes|Yes|YES) PROMPT_LICENSE="true" ;;
     *) PROMPT_LICENSE="false" ;;
   esac
 
-  # ── Resolve key from file ─────────────────────────────────────────
-  if [[ -z "${LICENSE_KEY}" && -f "${env_file}" ]]; then
-    LICENSE_KEY=$(_get_config_value "$env_file" "LICENSE_KEY")
-    [[ -n "${LICENSE_KEY}" ]] && license_from_file=true
-  elif [[ -z "${LICENSE_KEY}" && -f "${single_file}" ]]; then
-    LICENSE_KEY=$(_get_config_value "$single_file" "LICENSE_KEY")
-    [[ -n "${LICENSE_KEY}" ]] && license_from_file=true
+  # ── Fall back to node_configs.env when no key was passed in ───────
+  if [[ -z "${LICENSE_KEY}" && -f "${single_file}" ]]; then
+    # Read raw: _get_config_value strips ALL double quotes, which breaks the JSON inside the key
+    LICENSE_KEY=$(grep -m1 '^LICENSE_KEY=' "$single_file" | cut -d= -f2- | tr -d '\r')
   fi
 
   LICENSE_KEY="${LICENSE_KEY#\"}" ; LICENSE_KEY="${LICENSE_KEY%\"}"
   LICENSE_KEY="${LICENSE_KEY#\'}" ; LICENSE_KEY="${LICENSE_KEY%\'}"
 
-  # ── If key came from file, skip the entire acceptance process ─────
-  if [[ "${license_from_file}" == "true" && "${LICENSE_KEY_PROVIDED}" != "true" ]]; then
-    export LICENSE_KEY
-    return 0
-  fi
-
-  # ── No key yet — prompt if possible ──────────────────────────────
+  # ── Still missing — prompt if allowed, otherwise stop ─────────────
   if [[ -z "${LICENSE_KEY}" ]]; then
-    if [[ -t 0 || -r /dev/tty ]]; then
+    if [[ "${PROMPT_LICENSE}" == "true" ]] && [[ -t 0 || -r /dev/tty ]]; then
       echo "A license key is required to deploy AnyLog."
       read -r -p "License Key: " LICENSE_KEY </dev/tty
-    else
-      die "Missing license key, cannot deploy AnyLog. Pass --license-key or set LICENSE_KEY."
+      license_prompted=true
     fi
   fi
 
-  [[ -n "${LICENSE_KEY}" ]] || die "Missing license key, cannot deploy AnyLog."
+  [[ -n "${LICENSE_KEY}" ]] || die "Missing license key, cannot deploy AnyLog. Set LICENSE_KEY in ${single_file} or pass LICENSE_KEY=<key> to make (--license-key <key> for deploy.sh)."
 
-  # ── Run acceptance flow ───────────────────────────────────────────
   export LICENSE_KEY
-  license_arg=("${LICENSE_KEY}")
 
-  if ! FORCE_LICENSE_PROMPT="${PROMPT_LICENSE}" bash ./license-generator/license_key.sh "${license_arg[@]}"; then
-    die "License validation or acceptance failed. Deployment aborted."
-  fi
-
-  if [[ -z "${LICENSE_KEY}" && -f ".license_accepted" ]]; then
-    LICENSE_KEY=$(awk -F'|' 'NF >= 5 {print $5; exit}' .license_accepted)
-    export LICENSE_KEY
-  fi
-
-  [[ -n "${LICENSE_KEY}" ]] || die "License key was accepted but could not be read back."
-
-  # ── Write key back to env file ────────────────────────────────────
-  local target_file="${env_file}"
-  [[ ! -f "${env_file}" && -f "${single_file}" ]] && target_file="${single_file}"
-
-  if [[ -f "${target_file}" ]]; then
-    if grep -q '^LICENSE_KEY=' "${target_file}"; then
-      escaped_license_key="${LICENSE_KEY//\\/\\\\}"
-      escaped_license_key="${escaped_license_key//&/\\&}"
-      escaped_license_key="${escaped_license_key//|/\\|}"
-
-      sed -i.bak \
-        "s|^LICENSE_KEY=.*|LICENSE_KEY=\"${escaped_license_key}\"|" \
-        "${target_file}"
-
-      rm -f "${target_file}.bak"
+  # ── Save a prompted key to node_configs.env so it isn't asked for again ──
+  if [[ "${license_prompted}" == "true" && -f "${single_file}" ]]; then
+    if grep -q '^LICENSE_KEY=' "${single_file}"; then
+      # escape sed replacement metacharacters (&, |, \) in the key
+      local escaped_key
+      escaped_key=$(printf '%s' "${LICENSE_KEY}" | sed -e 's/[\\&|]/\\&/g')
+      if sed --version >/dev/null 2>&1; then
+        sed -i "s|^LICENSE_KEY=.*|LICENSE_KEY=${escaped_key}|" "${single_file}"
+      else
+        sed -i '' "s|^LICENSE_KEY=.*|LICENSE_KEY=${escaped_key}|" "${single_file}"
+      fi
     else
-      printf 'LICENSE_KEY="%s"\n' "${LICENSE_KEY}" >> "${target_file}"
+      printf 'LICENSE_KEY=%s\n' "${LICENSE_KEY}" >> "${single_file}"
     fi
   fi
 }
@@ -429,6 +429,8 @@ cmd_check_vars() {
   printf "%-22s %-30s %s\n" "ANYLOG_TYPE"         "anylog-generic"           "$ANYLOG_TYPE"
   printf "%-22s %-30s %s\n" "IMAGE"               "anylogco/anylog-network"  "$IMAGE"
   printf "%-22s %-30s %s\n" "NODE_NAME"           ""                         "${NODE_NAME:-}"
+  printf "%-22s %-30s %s\n" "CONTAINER_NAME"      ""                         "${CONTAINER_NAME:-}"
+  printf "%-22s %-30s %s\n" "TARGET_NAME"         ""                         "${TARGET_NAME:-}"
   printf "%-22s %-30s %s\n" "TAG"                 "pre-develop"              "$TAG"
   printf "%-22s %-30s %s\n" "TEST_CONN"           "127.0.0.1:<rest-port>"    "$TEST_CONN"
 }
@@ -460,21 +462,21 @@ Commands:
   help                  Show this message
 
 Options:
-  --type,  -t <type>    Node type (generic, master, operator, query, publisher,
-                        standalone-operator, standalone-publisher)
+  --type,  -t <type>    Node type (generic, master, operator, operator1, operator2,
+                        query, publisher, standalone-operator, standalone-publisher)
   --tag       <tag>     Image tag              (default: pre-develop)
   --image     <image>   Image repo             (default: anylogco/anylog-network)
   --node-name <name>    Override container name
   --test-conn <ip:port> REST endpoint for test commands
-  --license-key <key>   License key to inject into container env
-  --prompt-license      Prompt for license key if no saved license is found
+  --license-key <key>   License key for this run (overrides LICENSE_KEY in node_configs.env)
+  --prompt-license      Prompt for a license key if none is passed or set in node_configs.env
   --manual              Use docker run instead of docker compose
   --no-manual           Use docker compose (default)
 
 Examples:
   bash deploy.sh up --type operator
   bash deploy.sh up --type operator --manual
-  bash deploy.sh down --type anylog-operator
+  bash deploy.sh down --type anylog-operator1
   bash deploy.sh full-test --test-conn 192.168.1.10:32149
   bash deploy.sh exec-root --type master
   bash deploy.sh check-vars --type query

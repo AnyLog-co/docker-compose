@@ -6,14 +6,18 @@ $(info LOADING MAKEFILE)
 # ──────────────────────────────────────────────
 export IS_MANUAL    ?= false
 export ANYLOG_TYPE  ?= anylog-generic
-export TAG          ?= 1.5.2606
+export TAG          ?= 2.1.2611-ee0c18
 export IMAGE        ?= anylogco/anylog-network
 export TEST_CONN    ?=
 export LICENSE_KEY  ?=
 export PROMPT_LICENSE ?= true
+export DOCKER_LOGIN ?=
 
-# Resolve short-form aliases (operator → anylog-operator)
-ifeq ($(ANYLOG_TYPE),$(filter $(ANYLOG_TYPE),generic master operator query publisher standalone-operator standalone-publisher))
+# Resolve short-form aliases (operator / operator1 → anylog-operator1)
+ifeq ($(ANYLOG_TYPE),operator)
+    ANYLOG_TYPE := anylog-operator1
+    export ANYLOG_TYPE
+else ifeq ($(ANYLOG_TYPE),$(filter $(ANYLOG_TYPE),generic master operator1 operator2 query publisher standalone-operator standalone-publisher))
     ANYLOG_TYPE := anylog-$(ANYLOG_TYPE)
     export ANYLOG_TYPE
 endif
@@ -127,8 +131,8 @@ help: ## show this help message
 	@echo "  TAG             Image tag                    (default: pre-develop)"
 	@echo "  IMAGE           Image repository             (default: anylogco/anylog-network)"
 	@echo "  TEST_CONN       ip:port for test commands    (default: auto-resolved)"
-	@echo "  LICENSE_KEY     License key for deployment   (prompts if missing)"
-	@echo "  PROMPT_LICENSE  Prompt if no saved license   (default: true)"
+	@echo "  LICENSE_KEY     License key for this run     (default: LICENSE_KEY in node_configs.env)"
+	@echo "  PROMPT_LICENSE  Prompt if no key is found    (default: true)"
 	@echo ""
 	@echo "Without make:"
 	@echo "  bash deploy.sh help"

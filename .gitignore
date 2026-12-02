@@ -1,11 +1,3 @@
 .idea/
-__pycache__/
-.DS_Store
-*.tgz
-docker-makefiles/docker-compose-files
-support/*/docker-compose.yml
-support/*/docker-compose.yaml
-*venv*/
-.license*
-*operator
-*standalone
+docker-makefiles/docker-compose-files/
+docker-makefiles/*/formatted_node_configs.env

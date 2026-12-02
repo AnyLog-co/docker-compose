@@ -4,8 +4,8 @@ AnyLog enables real-time visibility and management of distributed edge data, app
 transforms edge environments into scalable data tiers optimized for IoT, allowing organizations to extract insights
 across industries like manufacturing, utilities, oil & gas, smart cities, retail, robotics, and more.
 
-* [Documentation](https://github.com/AnyLog-co/documentation/)
-* [Support services](support/README.md) — Grafana, PostgreSQL, MongoDB, Remote-GUI
+* [Documentation](https://docs.anylog.network/)
+* [Support services](support/README.md) — Grafana, PostgresSQL, MongoDB, Remote-GUI
 
 
 ## Repository Layout
@@ -20,25 +20,16 @@ docker-compose/
 │   ├── anylog-generic/
 │   │   └── node_configs.env          # Config template — copy and customise per node
 │   ├── anylog-master/
-│   ├── anylog-operator/
-│   ├── anylog-publisher/
+│   ├── anylog-operator1/
+│   ├── anylog-operator1-bkup/
+│   ├── anylog-operator2/
 │   ├── anylog-query/
+│   ├── anylog-query-hidden/
 │   ├── anylog-standalone-operator/
-│   ├── anylog-standalone-publisher/
 │   ├── build_docker_compose.sh       # Generates docker-compose.yaml from configs
 │   ├── prep_configs.sh               # Pre-flight config validation
 │   ├── docker-compose-template-base.yaml       # Linux template (host networking)
 │   └── docker-compose-template-ports-base.yaml # Mac/Windows template (port mapping)
-├── license-generator                  # code base for licnese verification + storage (Docker) 
-│   ├── Dockerfile
-│   ├── README.md
-│   ├── deploy.sh
-│   ├── docker-compose.yml
-│   ├── license_key.sh
-│   ├── requirements.txt
-│   └── src
-    │   ├── __init__.py
-    │   └── license-server.py
 └── support/                          # External services (Grafana, Postgres, MongoDB, etc.)
     └── README.md
 ```
@@ -92,18 +83,19 @@ docker login -u anyloguser -p [Docker Login Passkey]
 
 All AnyLog containers run the same image — configurations determine which services are enabled.
 
-| Node Type               | Description                                             | Server Port | REST Port |
-|-------------------------|---------------------------------------------------------|-------------|-----------|
-| `generic`               | Sandbox with only network configured                    | 32548       | 32549     |
-| `master`                | Blockchain emulator ("Oracle" alternative)              | 32048       | 32049     |
-| `operator`              | Stores data from edge devices                           | 32148       | 32149     |
-| `query`                 | Dedicated query node (enables `system_query` database)  | 32348       | 32349     |
-| `publisher`             | Distributes data among operator nodes                   | 32248       | 32249     |
-| `standalone-operator`   | Combined master and operator on a single agent          | 32148       | 32149     |
-| `standalone-publisher`  | Combined master and publisher on a single agent         | 32248       | 32249     |
+| Node Type             | Description                                             | Server Port | REST Port | Broker Port |
+|-----------------------|---------------------------------------------------------|-------------|-----------|-------------|
+| `generic`             | Sandbox with only network configured                    | 32548       | 32549     | 32550       |
+| `master`              | Blockchain emulator ("Oracle" alternative)              | 32048       | 32049     | 32050       |
+| `operator1`           | Stores data from edge devices                           | 32148       | 32149     | 32150       |
+| `operator2`           | Second operator, same role as operator1                 | 32158       | 32159     | 32160       |
+| `operator1-bkup`      | Second operator, same role as operator1                 | 32168       | 32169     | 32170       |
+| `query`               | Dedicated query node (enables `system_query` database)  | 32348       | 32349     | 32350       |
+| `standalone-operator` | Combined master and operator on a single agent          | 32148       | 32149     | 32150       |
 
-Both the short form (`operator`) and the full directory name (`anylog-operator`) are accepted — both tools resolve
-the alias automatically.
+
+Short forms resolve to a directory under `docker-makefiles/`. `operator` and `operator1` both map to
+`anylog-operator1`. `operator2` maps to `anylog-operator2`. The full directory name is also accepted.
 
 
 ## Deployment
@@ -138,8 +130,8 @@ Variables (make) / Options (deploy.sh):
   IMAGE       / --image     Image repository
   NODE_NAME   / --node-name Override container name
   TEST_CONN   / --test-conn ip:port for test commands    (default: auto-resolved)
-  LICENSE_KEY / --license-key License key (skips acceptance form if set in config file; runs form if passed manually)
-  PROMPT_LICENSE / --prompt-license Force the acceptance form even when a key is already saved (default: true)
+  LICENSE_KEY / --license-key License key for this run (wrap in single quotes; overrides node_configs.env)
+  PROMPT_LICENSE / --prompt-license Prompt for a key if none is passed or saved (default: true)
 ```
 
 ### Important Notes
@@ -152,48 +144,57 @@ Variables (make) / Options (deploy.sh):
 
 ### License Key
 
-Every `up` command validates a license before starting the node. The behavior depends on where the key comes from.
+Every `up` command needs a license key before it starts the node.
 
 **Resolution order**
 
-1. `--license-key <key>` flag (or `LICENSE_KEY=<key>` env var / make variable)
-2. `LICENSE_KEY=` line in `docker-makefiles/<type>/.env` or `node_configs.env`
-3. Interactive prompt (if a TTY is available)
+1. `--license-key <key>` flag / `LICENSE_KEY=<key>` make variable — used for this run only; `node_configs.env` is not changed
+2. `LICENSE_KEY` already exported in your shell environment
+3. `LICENSE_KEY=` line in `docker-makefiles/<type>/node_configs.env`
+4. Interactive prompt — only when no key was found, `PROMPT_LICENSE=true` (the default) and a terminal is available. A prompted key is saved to `node_configs.env` so you aren't asked again.
 
-**If the key is found in the config file** — deployment proceeds immediately. No prompts, no registration form, no network call to the license server.
+Whichever key is used is written into the generated `docker-makefiles/<type>/formatted_node_configs.env`, which
+docker compose passes to the container. `node_configs.env` itself is only changed when the key was entered at the prompt.
 
-**If the key comes from manual input** (flag or interactive prompt) — the full acceptance flow runs:
-1. Displays `LICENSE.txt` for review
-2. Prompts for name, email, and project
-3. Asks for explicit `yes/no` acceptance of the license agreement
-4. POSTs the registration to the AnyLog license server
-5. Writes the accepted key back into the config file (`LICENSE_KEY="<key>"`) so future deployments skip the form
+**Quoting the key on the command line**
 
-**Passing the key explicitly**
+A license key ends with a JSON block that contains double quotes and spaces, for example:
+
+```
+dc80...2318{"company": "Acme", "expiration": "2027-01-09", "type": "beta", "max_nodes": 5}
+```
+
+On the command line, **always wrap the whole key in single quotes**. Without them (or with double quotes) the
+shell strips the inner `"` and splits the key at each space, so the node receives a truncated key such as `...{company:`.
 
 ```shell
 # deploy.sh
-bash deploy.sh up --type operator --license-key "<key>"
+bash deploy.sh up --type operator --license-key '<key>'
 
 # make
-make up ANYLOG_TYPE=operator LICENSE_KEY="<key>"
+make up ANYLOG_TYPE=operator LICENSE_KEY='<key>'
 ```
 
-**Setting the key in the config file** (skips the form on all future runs)
+The key must not contain single quotes itself. The key is only needed for `up` and `dry-run`; other targets
+(`logs`, `attach`, etc.) don't use it.
+
+**Setting the key in the config file** (no quoting issues, used on every run)
 
 ```dotenv
 # docker-makefiles/my-operator/node_configs.env
-LICENSE_KEY="<key>"
+LICENSE_KEY=<key>
 ```
 
-**`--prompt-license` / `PROMPT_LICENSE`**
+The value may also be wrapped in single or double quotes (`LICENSE_KEY='<key>'`); the outer quotes are stripped and
+the quotes inside the key are preserved.
 
-Forces the acceptance form even when a key is already saved, useful for re-registering under a new name or project:
+**Troubleshooting**
 
-```shell
-bash deploy.sh up --type operator --prompt-license
-make up ANYLOG_TYPE=operator PROMPT_LICENSE=true
-```
+| Symptom | Cause |
+|---------|-------|
+| `make: *** No rule to make target 'AnyLog,'.  Stop.` | Key passed without single quotes — the shell split it at a space |
+| `Error in command 'from': unable to retrieve JSON from the string: $LICENSE_KEY[256:]` or `JSON error starting at: [company: ... ]` in `get error log` | The node received a key whose inner double quotes were stripped or that was cut short — re-deploy with the key in single quotes or in `node_configs.env` |
+| `Missing license key, cannot deploy AnyLog` | No key passed, none in `node_configs.env`, and no prompt was possible (`PROMPT_LICENSE=false` or no terminal) |
 
 
 ### Configuration-based Deployment
@@ -336,7 +337,6 @@ Port reference:
 | master     | 32049     |
 | operator   | 32149     |
 | query      | 32349     |
-| publisher  | 32249     |
 
 
 ## Using Windows & Mac
@@ -407,7 +407,7 @@ Note: Each node requires its own systemd service.
 
 ## Support Services
 
-External services that work alongside AnyLog nodes are managed separately under `support/`.
+External services that work alongside AnyLog nodes are managed separately under [`support/`](./support/).
 
 | Service    | Default Port | Notes                        |
 |------------|--------------|------------------------------|
