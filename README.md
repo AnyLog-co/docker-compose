@@ -75,7 +75,7 @@ cd docker-compose
 
 * AnyLog is a private repository — [request credentials](https://www.anylog.network/download) for Docker login and your license key.
 ```shell
-docker login -u anyloguser -p [Docker Login Passkey]
+docker login -u anylogco -p [Docker Login Passkey]
 ```
 
 

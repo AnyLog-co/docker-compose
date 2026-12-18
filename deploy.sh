@@ -161,7 +161,7 @@ cmd_login() {
   read -r -p "To continue type 'confirm': " user_confirm
 
   if [[ "${user_confirm}" == "confirm" ]]; then
-      DOCKER_USER="anyloguser"
+      DOCKER_USER="anylogco"
     if [[ "${DOCKER_LOGIN}" == *:* ]]; then
       DOCKER_USER="${DOCKER_LOGIN%%:*}"
       DOCKER_LOGIN="${DOCKER_LOGIN#*:}"
